@@ -7,6 +7,9 @@ inputs:
   jira_url:
     description: 'jira url'
     required: true
+  jira_api_url:
+    description: 'jira api base url, default https://api.atlassian.com/ex/jira/{cloudId} resolved from jira_url (required by scoped API token)'
+    required: false
   jira_project:
     description: 'jira project'
     required: true

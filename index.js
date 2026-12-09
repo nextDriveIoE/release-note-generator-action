@@ -3,17 +3,46 @@ const core = require('@actions/core');
 const axios = require('axios');
 const github = require('@actions/github');
 const yaml = require('js-yaml');
+const path = require('path');
+
+/**
+ * Scoped API token 只能透過 api.atlassian.com/ex/jira/{cloudId} 呼叫,
+ * 沒有指定 jira_api_url 時用 tenant_info 查 cloudId 組出 gateway URL
+ */
+async function resolveJiraApiUrl(jiraUrl, jiraApiUrl) {
+    if (jiraApiUrl) {
+        return jiraApiUrl.replace(/\/+$/, '');
+    }
+    const res = await axios.get(`${jiraUrl}/_edge/tenant_info`);
+    return `https://api.atlassian.com/ex/jira/${res.data.cloudId}`;
+}
+
+/**
+ * release-note-generator 用同一個 jira URL 打 API 和組 browse 連結,
+ * 只把它的 API request 改寫到 gateway, 連結維持 site URL
+ */
+function routeGeneratorJiraApi(jiraUrl, jiraApiUrl) {
+    const generatorDir = path.dirname(require.resolve('@nextdriveioe/release-note-generator'));
+    const generatorAxios = require(require.resolve('axios', { paths: [generatorDir] }));
+    generatorAxios.interceptors.request.use((config) => {
+        if (config.url && config.url.startsWith(`${jiraUrl}/rest/`)) {
+            config.url = jiraApiUrl + config.url.slice(jiraUrl.length);
+        }
+        return config;
+    });
+}
 
 /**
  *
- * @param jiraHost e.g., 'nextdrive.atlassian.net'
+ * @param jiraUrl e.g., 'https://nextdrive.atlassian.net'
+ * @param jiraApiUrl e.g., 'https://api.atlassian.com/ex/jira/{cloudId}'
  * @param jiraEmail e.g., 'jira@nextdrive.io'
  * @param jiraToken e.g., 'token of user'
  * @param projectKey e.g., 'CPO'
  * @param version e.g., 'v0.0.1800'
  * @returns {Promise<string|null>}
  */
-async function getJiraReleaseUrl(jiraHost, jiraEmail, jiraToken, projectKey, version) {
+async function getJiraReleaseUrl(jiraUrl, jiraApiUrl, jiraEmail, jiraToken, projectKey, version) {
     try {
         // Create base64 encoded credentials
         const auth = Buffer.from(`${jiraEmail}:${jiraToken}`).toString('base64');
@@ -21,7 +50,7 @@ async function getJiraReleaseUrl(jiraHost, jiraEmail, jiraToken, projectKey, ver
         // Get project versions
         const response = await axios({
             method: 'GET',
-            url: `${jiraHost}/rest/api/3/project/${projectKey}/versions`,
+            url: `${jiraApiUrl}/rest/api/3/project/${projectKey}/versions`,
             headers: {
                 'Authorization': `Basic ${auth}`,
                 'Accept': 'application/json'
@@ -34,9 +63,9 @@ async function getJiraReleaseUrl(jiraHost, jiraEmail, jiraToken, projectKey, ver
         if (!targetVersion) {
             return null;
         }
-        core.info(`https://${jiraHost}/projects/${projectKey}/versions/${targetVersion.id}`);
-        // Set outputs
-        return `https://${jiraHost}/projects/${projectKey}/versions/${targetVersion.id}`;
+        const url = `${jiraUrl}/projects/${projectKey}/versions/${targetVersion.id}`;
+        core.info(url);
+        return url;
 
     } catch (error) {
         core.setFailed(error.message);
@@ -45,7 +74,7 @@ async function getJiraReleaseUrl(jiraHost, jiraEmail, jiraToken, projectKey, ver
 
 async function run() {
     const token = core.getInput('github_token');
-    const jira = core.getInput('jira_url');
+    const jira = core.getInput('jira_url').replace(/\/+$/, '');
     const project = core.getInput('jira_project');
     const username = core.getInput('jira_user');
     const password = core.getInput('jira_token');
@@ -60,6 +89,10 @@ async function run() {
     console.info("label:", label);
 
     try {
+        const jiraApiUrl = await resolveJiraApiUrl(jira, core.getInput('jira_api_url'));
+        console.info("jira api url:", jiraApiUrl);
+        routeGeneratorJiraApi(jira, jiraApiUrl);
+
         const octokit = github.getOctokit(token);
 
         let configObject = {};
@@ -92,6 +125,7 @@ async function run() {
 
         const url = await getJiraReleaseUrl(
             jira,
+            jiraApiUrl,
             username,
             password,
             project.split(',')[0],
@@ -139,4 +173,8 @@ async function syncJiraRelease(options) {
     await syncJiraReleaseCommand.handler(options)
 }
 
-run()
+if (require.main === module) {
+    run();
+}
+
+module.exports = { resolveJiraApiUrl, routeGeneratorJiraApi, getJiraReleaseUrl };
