@@ -37,5 +37,5 @@ outputs:
   jira_release_url:
     description: 'release url of jira'
 runs:
-  using: 'node12'
+  using: 'node24'
   main: 'index.js'
